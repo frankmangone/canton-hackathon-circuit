@@ -38,20 +38,24 @@ An identity document is a **fixed-schema byte payload**: an ordered, contiguous 
 
 **Example schema (v1):**
 
-| Field | Type | Bytes | Offset |
-|---|---|---|---|
-| `age` | `u8` | 1 | 0 |
-| `nationality` | `[u8; 2]` | 2 | 1 |
-| `doc_number` | `[u8; 9]` | 9 | 3 |
+| Field | Type | Bytes | Offset | Notes |
+|---|---|---|---|---|
+| `dob` | `u32` | 4 | 0 | Date of birth as `YYYYMMDD`, big-endian |
+| `nationality` | `[u8; 2]` | 2 | 4 | ISO 3166-1 alpha-2 ASCII (e.g. `"AR"`) |
+| `doc_number` | `[u8; 9]` | 9 | 6 | ASCII |
 
 The serialized payload is the concatenation of all field bytes in order:
 
 ```
-payload = age_byte || nationality_bytes || doc_number_bytes
-          (1 byte)     (2 bytes)            (9 bytes)
+payload = dob_bytes || nationality_bytes || doc_number_bytes
+          (4 bytes)     (2 bytes)            (9 bytes)
 ```
 
-**Total: 12 bytes for the v1 schema.** The circuit is compiled against a specific schema version; changing the schema requires recompiling the circuit.
+**Total: 15 bytes for the v1 schema.** The circuit is compiled against a specific schema version; changing the schema requires recompiling the circuit.
+
+#### Why date of birth instead of age
+
+Storing a pre-computed `age` would require the authority to reissue the document every year as the holder ages, or accept that the value becomes stale. Date of birth is a static, immutable fact. The age predicate is evaluated inside the circuit at proof time, against a `cutoff_date` supplied by the verifier — making the document permanently valid while keeping the age check current.
 
 ### Digest
 
@@ -111,14 +115,18 @@ SHA256(payload) == digest
 
 **Formal statement (example):**
 ```
-payload.age >= min_age
+payload.dob + min_age_years * 10000 <= cutoff_date
 payload.nationality == required_nationality
 ```
 
-**Public inputs:** `min_age`, `required_nationality`
+**Public inputs:** `cutoff_date`, `min_age_years`, `required_nationality`
 **Private inputs:** `payload`
 
 **What this guarantees:** The document fields meet the stated criteria. Combined with Condition 2, this means the *authority-endorsed* fields meet the criteria — not just any values the prover claims.
+
+#### Age arithmetic
+
+Dates are encoded as `YYYYMMDD` integers (e.g. `19990315` for March 15, 1999). Adding `N * 10000` to a date advances its year component by exactly N years, landing on the same month and day. The inequality `dob + min_age_years * 10000 <= cutoff_date` is therefore exact — it passes on the precise birthday and every day after, with no leap-year approximation. The verifier supplies `cutoff_date` (typically today's date); if they supply a past or future date, they only relax or tighten their own constraint.
 
 ---
 
@@ -128,10 +136,11 @@ payload.nationality == required_nationality
 |---|---|---|
 | `payload` | **Private** | Serialized document bytes |
 | `signature` | **Private** | ECDSA signature over the digest |
-| `authority_pubkey` | **Public** | The authority's known public key (x, y coordinates) |
+| `pubkey_x`, `pubkey_y` | **Public** | The authority's known public key (x, y coordinates) |
 | `digest` | **Public** | SHA-256 hash of the payload |
-| `min_age` | **Public** | Minimum age condition |
-| `required_nationality` | **Public** | Required nationality code |
+| `cutoff_date` | **Public** | Reference date as `YYYYMMDD`, supplied by verifier |
+| `min_age_years` | **Public** | Minimum age in years |
+| `required_nationality` | **Public** | Required ISO 3166-1 alpha-2 code |
 
 "Public" here means the verifier sees this value and uses it to check the proof. "Private" means it is known only to the prover and is never revealed.
 
@@ -180,13 +189,14 @@ For the current hackathon implementation, the fixed schema is the right choice. 
 ```
 fn main(
     // Private inputs
-    payload:    [u8; 12],
-    signature:  [u8; 64],
+    payload:              Payload,   // { dob: u32, nationality: [u8;2], doc_number: [u8;9] }
+    signature:            [u8; 64],
     // Public inputs
-    pubkey_x:            pub [u8; 32],
-    pubkey_y:            pub [u8; 32],
-    digest:              pub [u8; 32],
-    min_age:             pub u8,
+    pubkey_x:             pub [u8; 32],
+    pubkey_y:             pub [u8; 32],
+    digest:               pub [u8; 32],
+    cutoff_date:          pub u32,   // YYYYMMDD, e.g. 20250610
+    min_age_years:        pub u32,   // e.g. 18
     required_nationality: pub [u8; 2],
 )
 ```
@@ -198,11 +208,12 @@ fn main(
 ```toml
 # Prover.toml — example values for testing
 
-# Payload bytes for: age=25, nationality="AR", doc_number="X12345678"
-# (constructed and signed by the test authority keypair)
+# Document: dob=19990315 (March 15, 1999), nationality="AR", doc_number="X12345678"
+# Verifier conditions: at least 18 years old as of 2025-06-10, nationality must be "AR"
 
-min_age = 18
-required_nationality = [65, 82]  # "AR" in ASCII
+cutoff_date = 20250610
+min_age_years = 18
+required_nationality = [65, 82]   # "AR" in ASCII
 ```
 
 The `digest`, `pubkey_x`, `pubkey_y`, and `signature` are derived from the test authority keypair and the payload above. See the test suite for the full values.
