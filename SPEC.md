@@ -128,6 +128,14 @@ payload.nationality == required_nationality
 
 Dates are encoded as `YYYYMMDD` integers (e.g. `19990315` for March 15, 1999). Adding `N * 10000` to a date advances its year component by exactly N years, landing on the same month and day. The inequality `dob + min_age_years * 10000 <= cutoff_date` is therefore exact — it passes on the precise birthday and every day after, with no leap-year approximation. The verifier supplies `cutoff_date` (typically today's date); if they supply a past or future date, they only relax or tighten their own constraint.
 
+#### Which conditions are checked is fixed per circuit
+
+The set of predicates in Condition 3 is **compiled into the circuit** and cannot be toggled at runtime. A verifier that needs to check age but not nationality uses a different compiled circuit than one that checks both.
+
+This is a deliberate design choice. The alternative — runtime activation flags — would allow a prover to disable checks by flipping a public input, making the trust model harder to reason about. With one circuit per policy, the verification key itself is the authoritative statement of what is being proved: a verifier selects which circuit to accept proofs from, and that selection encodes their full policy.
+
+For this implementation, the current circuit checks **both age and nationality**. Additional circuits (e.g. age-only, nationality-only) can be compiled from the same codebase by adjusting the `main` function and recompiling. Each produces a distinct verification key.
+
 ---
 
 ## Input Summary
